@@ -224,12 +224,6 @@ function accept(reply,sources,today,until){
       out.push({title:fits?e.title+" on "+topic:e.title,date:e.date,time:e.time,location:e.location,url:e.url||s.url,source:s.name,...extra(p)});
     }
   }
-  /* Meetings marked must are kept whether or not Haiku picked them. */
-  sources.forEach((s,i)=>s.events.forEach((e,j)=>{
-    if(!e.must||taken.has(i+":"+j)||e.date<today||e.date>until)return;
-    const about=e.title+" "+(e.announced?e.details:"");
-    out.push({title:e.title,date:e.date,time:e.time,location:e.location,url:e.url||s.url,source:s.name,category:"Political",issue:/transport|transit|light rail|bicycl|bike|pedestrian/i.test(about)&&!/housing|zoning|land use/i.test(about)?"Transit":/housing|zoning|land use|planning|inclusionary|affordab|tenant|renter|homeless/i.test(about)?"Housing":"General",why:""});
-  }));
   for(const p of Array.isArray(reply?.found)?reply.found:[]){
     const s=sources[p?.s],d=String(p?.date||"");
     if(!s?.text||!p.title||!/^\d{4}-\d{2}-\d{2}$/.test(d)||d<today||d>until||/cancel/i.test(p.title+" "+p.quote)){dropped++;continue}
@@ -252,6 +246,12 @@ function accept(reply,sources,today,until){
     const url=String(p.url||""),place=/^(.+?)(?: City)? Council$/.exec(s.name)?.[1]||"";
     out.push({title:place&&!String(p.title).toLowerCase().includes(place.toLowerCase())?place+": "+p.title:p.title,date:d,time:hasTime(near,p.time)?p.time:"",location:share(p.location,n)>=.7?p.location:"",url:url&&s.text.includes("("+url+")")?url:s.url,source:s.name,...extra(p)});
   }
+  /* Meetings marked must are kept whether or not Haiku picked them. */
+  sources.forEach((s,i)=>s.events.forEach((e,j)=>{
+    if(!e.must||taken.has(i+":"+j)||e.date<today||e.date>until)return;
+    const about=e.title+" "+(e.announced?e.details:"");
+    out.push({title:e.title,date:e.date,time:e.time,location:e.location,url:e.url||s.url,source:s.name,category:"Political",issue:/transport|transit|light rail|bicycl|bike|pedestrian/i.test(about)&&!/housing|zoning|land use/i.test(about)?"Transit":/housing|zoning|land use|planning|inclusionary|affordab|tenant|renter|homeless/i.test(about)?"Housing":"General",why:""});
+  }));
   return{events:tidy(out),dropped,left};
 }
 function plainPost(list){
