@@ -9,22 +9,23 @@ export function die(message, exitCode = 1) {
 }
 
 /**
- * Reads BLOB_READ_WRITE_TOKEN from the environment, falling back to the
- * project's .env.local. Resolved relative to this file, not the working
- * directory, so the scripts work when launched from anywhere.
+ * Reads a setting from the environment, falling back to the project's
+ * .env.local. Resolved relative to this file, not the working directory, so
+ * the scripts work when launched from anywhere.
  */
-export function loadToken() {
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
-    try {
-      const raw = readFileSync(new URL("../.env.local", import.meta.url), "utf8");
-      const match = raw.match(/^\s*BLOB_READ_WRITE_TOKEN\s*=\s*(.*?)\s*$/m);
-      if (match) process.env.BLOB_READ_WRITE_TOKEN = match[1].replace(/^["']|["']$/g, "");
-    } catch {
-      // No .env.local; fall through to the error below.
-    }
+export function readSetting(name) {
+  if (process.env[name]) return process.env[name];
+  try {
+    const raw = readFileSync(new URL("../.env.local", import.meta.url), "utf8");
+    const match = raw.match(new RegExp(`^[ \t]*${name}[ \t]*=[ \t]*(.*?)[ \t]*$`, "m"));
+    return match ? match[1].trim().replace(/^["']|["']$/g, "") : "";
+  } catch {
+    return ""; // No .env.local.
   }
+}
 
-  const token = process.env.BLOB_READ_WRITE_TOKEN;
+export function loadToken() {
+  const token = readSetting("BLOB_READ_WRITE_TOKEN");
   if (!token) {
     die(
       "No BLOB_READ_WRITE_TOKEN found.\n" +

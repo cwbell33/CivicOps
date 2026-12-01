@@ -20,7 +20,15 @@ const ISSUE_STYLE = {
 
 const LINK_SOURCES = DEFAULT_SOURCES.map((s, i) => ({ ...s, id: i })).filter((s) => s.url);
 
-function todayISO() { return new Date().toISOString().slice(0, 10); }
+// Events are Seattle-local, so dates are judged in Pacific time for every
+// visitor. en-CA formats as YYYY-MM-DD, which compares correctly as a string.
+const pacificDate = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" });
+function todayISO() { return pacificDate.format(new Date()); }
+// Today still counts: a meeting this morning stays listed until tomorrow.
+function isPast(event, today) {
+  const date = event?.date || "";
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && date < today;
+}
 function fmtDate(iso) {
   if (!iso) return "Date TBD";
   const d = new Date(iso + "T00:00:00");
@@ -107,9 +115,12 @@ export default function App() {
       try {
         const res = await fetch("/api/events");
         const data = await res.json();
-        if (Array.isArray(data.events) && data.events.length) {
-          setEvents(data.events);
-          setSelected(new Set(data.events.map((_, i) => i)));
+        // Hide anything already past, in case the list hasn't refreshed today.
+        const today = todayISO();
+        const upcoming = Array.isArray(data.events) ? data.events.filter((e) => !isPast(e, today)) : [];
+        if (upcoming.length) {
+          setEvents(upcoming);
+          setSelected(new Set(upcoming.map((_, i) => i)));
         }
       } catch {}
       setStorageReady(true);

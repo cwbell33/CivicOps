@@ -25,6 +25,11 @@
  * New events are merged into whatever is already stored; anything matching an
  * existing title + date is skipped, so running this twice is harmless.
  *
+ * Every run also clears out events whose date has passed, so the stored list
+ * only ever holds what is still upcoming. Today counts as upcoming: a meeting
+ * this morning stays listed until tomorrow. An event with no date, or a date
+ * that isn't YYYY-MM-DD, can't be placed in time and is left out.
+ *
  * Every successful run, including one that adds nothing new, records its time
  * in storage. scripts/refresh-status.mjs reads that record.
  */
@@ -32,6 +37,16 @@
 import { readFileSync } from "node:fs";
 import { get, put } from "@vercel/blob";
 import { EVENTS_PATHNAME, STATUS_PATHNAME, die, loadToken } from "./_shared.mjs";
+
+const DATE_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
+// Events are Seattle-local, so "past" is judged in Pacific time wherever this
+// runs. en-CA formats as YYYY-MM-DD, which compares correctly as a string.
+const pacificDate = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" });
+
+function isUpcoming(event, today) {
+  const date = event?.date || "";
+  return DATE_SHAPE.test(date) && date >= today;
+}
 
 function eventKey(event) {
   return `${(event.title || "").toLowerCase().trim()}|${event.date || ""}`;
@@ -85,12 +100,16 @@ async function main() {
     die(`Expected a JSON array of events, or an object with an "events" array.`);
   }
 
-  const valid = incoming.filter((e) => e && typeof e.title === "string" && e.title.trim());
-  const skipped = incoming.length - valid.length;
-  if (!valid.length) die("No usable events in that file (every entry was missing a title).");
+  const today = pacificDate.format(new Date());
+  const titled = incoming.filter((e) => e && typeof e.title === "string" && e.title.trim());
+  const valid = titled.filter((e) => isUpcoming(e, today));
+  const noTitle = incoming.length - titled.length;
+  const notUpcoming = titled.length - valid.length;
+  if (!valid.length) die("No usable events in that file (none had both a title and an upcoming date).");
 
-  console.log(`Read ${valid.length} event(s) from ${inputPath}.`);
-  if (skipped) console.log(`  (skipped ${skipped} entry/entries with no title)`);
+  console.log(`Read ${valid.length} upcoming event(s) from ${inputPath}.`);
+  if (noTitle) console.log(`  (skipped ${noTitle} entry/entries with no title)`);
+  if (notUpcoming) console.log(`  (skipped ${notUpcoming} entry/entries dated before ${today}, or with no usable date)`);
 
   let existing;
   try {
@@ -100,12 +119,16 @@ async function main() {
   }
   console.log(`Storage currently holds ${existing.length} event(s).`);
 
-  const existingKeys = new Set(existing.map(eventKey));
-  const fresh = valid.filter((e) => !existingKeys.has(eventKey(e)));
-  const merged = fresh.length ? [...existing, ...fresh].sort(byDate) : existing;
+  const kept = existing.filter((e) => isUpcoming(e, today));
+  const expired = existing.length - kept.length;
+  if (expired) console.log(`Clearing ${expired} event(s) whose date has passed.`);
+
+  const keptKeys = new Set(kept.map(eventKey));
+  const fresh = valid.filter((e) => !keptKeys.has(eventKey(e)));
+  const merged = fresh.length ? [...kept, ...fresh].sort(byDate) : kept;
 
   try {
-    if (fresh.length) await writeJson(EVENTS_PATHNAME, merged, token);
+    if (fresh.length || expired) await writeJson(EVENTS_PATHNAME, merged, token);
     await writeJson(
       STATUS_PATHNAME,
       { lastSuccessAt: new Date().toISOString(), added: fresh.length, total: merged.length },
@@ -116,12 +139,13 @@ async function main() {
   }
 
   if (!fresh.length) {
-    console.log("\n✓ Nothing new — every event was already stored. Refresh recorded.\n");
+    const cleared = expired ? ` Cleared ${expired} past event(s); ${merged.length} still upcoming.` : "";
+    console.log(`\n✓ Nothing new — every event was already stored.${cleared} Refresh recorded.\n`);
     return;
   }
   console.log(
-    `\n✓ Added ${fresh.length} new event(s). Storage now holds ${merged.length}.\n` +
-      `  Reload the live site to see them.\n`
+    `\n✓ Added ${fresh.length} new event(s)${expired ? `, cleared ${expired} past one(s)` : ""}.` +
+      ` Storage now holds ${merged.length}.\n  Reload the live site to see them.\n`
   );
 }
 
