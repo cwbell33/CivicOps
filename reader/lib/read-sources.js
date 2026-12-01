@@ -49,6 +49,24 @@ function linkIn(text) {
   return (text.match(/https:\/\/[^ <>"')]+/g) || []).find((u) => !NOT_A_PAGE.test(u)) || "";
 }
 
+/** Matches one meeting across calendars that word its name differently. */
+function meetingKey(date, title) {
+  return `${date}|${String(title).toLowerCase().replace(/&/g, "and").replace(/^[a-z ]+: /, "").replace(/[^a-z]+/g, " ").trim()}`;
+}
+
+/** One entry per meeting, keeping the agenda and the more specific link. */
+function combine(events, cancelled) {
+  const byKey = new Map();
+  for (const e of events) {
+    const key = meetingKey(e.date, e.title);
+    if (cancelled.has(key)) continue;
+    const first = byKey.get(`${key}|${e.time}`);
+    if (!first) byKey.set(`${key}|${e.time}`, { ...e });
+    else if (e.agenda) Object.assign(first, { details: e.details, url: e.url, agenda: true });
+  }
+  return [...byKey.values()].map(({ agenda, ...e }) => e);
+}
+
 /** Agenda item titles, so a full council meeting can be judged on its topics. */
 async function legistarAgenda(client, id) {
   try {
@@ -59,8 +77,11 @@ async function legistarAgenda(client, id) {
   }
 }
 
-async function readLegistar(url, json, today, until) {
+async function readLegistar(url, json, today, until, cancelled) {
   const client = /\/v1\/([^/]+)\//.exec(url)[1];
+  for (const e of json) {
+    if (CANCELLED.test(`${e.EventAgendaStatusName} ${e.EventComment || ""}`)) cancelled.add(meetingKey(String(e.EventDate).slice(0, 10), e.EventBodyName));
+  }
   const meetings = json.filter((e) => {
     const date = String(e.EventDate).slice(0, 10);
     return date >= today && date <= until && !CANCELLED.test(`${e.EventAgendaStatusName} ${e.EventComment || ""}`);
@@ -72,6 +93,7 @@ async function readLegistar(url, json, today, until) {
     location: oneLine(e.EventLocation, 200),
     url: e.EventInSiteURL || "",
     details: e.EventAgendaFile ? await legistarAgenda(client, e.EventId) : "",
+    agenda: Boolean(e.EventAgendaFile),
   })));
 }
 
@@ -149,21 +171,33 @@ async function readSource(source, today, until) {
   const urls = [].concat(source.checkUrl).map((u) => u.replaceAll("{today}", today).replaceAll("{year}", today.slice(0, 4)));
   try {
     const events = [];
+    const cancelled = new Set();
     let text = "";
+    let failure = null;
     for (const url of urls) {
-      const body = await get(url);
+      let body;
+      try {
+        body = await get(url);
+      } catch (err) {
+        failure = err;
+        continue;
+      }
       if (/calendar/.test(body.type) || /\.ics$/.test(url)) {
         events.push(...readIcs(body.text, WINDOW_DAYS).filter((e) => !CANCELLED.test(e.title)).map((e) => ({
-          title: e.title, date: e.date, time: e.time, location: e.location, url: linkIn(e.description) || source.url, details: e.description,
+          title: e.title, date: e.date, time: e.time, location: e.location, url: /^https:/.test(e.url) ? e.url : linkIn(e.description) || source.url, details: e.description,
         })));
       } else if (/json/.test(body.type)) {
         const json = JSON.parse(body.text);
-        events.push(...(Array.isArray(json) ? await readLegistar(url, json, today, until) : readCivicClerk(json, source, today, until)));
+        events.push(...(Array.isArray(json) ? await readLegistar(url, json, today, until, cancelled) : readCivicClerk(json, source, today, until)));
       } else {
-        text += nearUpcomingDates(pageText(body.text, url), today, until);
+        const near = nearUpcomingDates(pageText(body.text, url), today, until);
+        if (near) text += `${text ? "\n\n" : ""}Page (${url}):\n${near}`;
       }
     }
-    return { ...base, ok: true, events: events.map((e) => ({ ...e, title: withPlace(e.title, source) })), text };
+    // A source with several addresses still counts if any of them could be read.
+    if (failure && !events.length && !text) throw failure;
+    const titled = events.map((e) => ({ ...e, title: withPlace(e.title, source) }));
+    return { ...base, ok: true, events: combine(titled, cancelled), text };
   } catch (err) {
     const error = /^HTTP \d+$/.test(err.message) ? err.message : err.name === "TimeoutError" ? "Timed out" : "Couldn't be read";
     return { ...base, ok: false, error, events: [], text: "" };

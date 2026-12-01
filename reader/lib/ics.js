@@ -29,6 +29,7 @@ function toRecord(event, start) {
     title: cleanText(event.summary, 200),
     location: cleanText(event.location, 200),
     description: cleanText(event.description, 400),
+    url: String(event.component.getFirstPropertyValue("url") || ""),
   };
   if (start.isDate) {
     return { date: `${start.year}-${pad(start.month)}-${pad(start.day)}`, time: "", sortKey: Date.UTC(start.year, start.month - 1, start.day), ...base };

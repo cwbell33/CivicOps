@@ -12,6 +12,7 @@ export const GROUPS = ["Housing & Urbanism", "Transit & Streets", "Volunteering"
 //           view: it files evening events under the next day for some calendars.
 // Sources with no checkUrl have no calendar that can be read automatically.
 const GCAL = "https://calendar.google.com/calendar/ical";
+const SEATTLE_COMMITTEES = "https://www.seattle.gov/council/meetings/committees-and-agendas";
 
 export const DEFAULT_SOURCES = [
   // No public events: search finds none, and its events tag is an archive ending in 2018.
@@ -39,7 +40,15 @@ export const DEFAULT_SOURCES = [
   // results from outside King County. Lists volunteer work parties in Seattle parks.
   { name: "Green Seattle Partnership", group: "Volunteering", url: "https://seattle.greencitypartnerships.org/event/map/", checkUrl: "https://seattle.greencitypartnerships.org/event/map/" },
 
-  { name: "Seattle City Council", group: "Government & Political", url: "https://seattle.legistar.com/Calendar.aspx", checkUrl: "https://webapi.legistar.com/v1/seattle/events?$filter=EventDate ge datetime'{today}'&$orderby=EventDate&$top=50" },
+  // The council's own calendar lists meetings weeks ahead; Legistar adds agendas, but
+  // only days before. Special hearings may be on neither, only the committee's page.
+  { name: "Seattle City Council", group: "Government & Political", url: "https://www.seattle.gov/council/calendar", checkUrl: [
+    "https://www.trumba.com/calendars/seattle-city-council.ics",
+    "https://webapi.legistar.com/v1/seattle/events?$filter=EventDate ge datetime'{today}'&$orderby=EventDate&$top=50",
+    `${SEATTLE_COMMITTEES}/housing-arts-and-civil-rights`,
+    `${SEATTLE_COMMITTEES}/land-use-and-sustainability`,
+    `${SEATTLE_COMMITTEES}/transportation-waterfront-and-seattle-center`,
+  ] },
   { name: "King County Council", group: "Government & Political", url: "https://mkcclegisearch.kingcounty.gov/Calendar.aspx", checkUrl: "https://webapi.legistar.com/v1/kingcounty/events?$filter=EventDate ge datetime'{today}'&$orderby=EventDate&$top=50" },
   // The Google Calendars embedded on its events page: its own, plus the imported
   // calendar of legislative district meetings. The embed also shows US holidays
