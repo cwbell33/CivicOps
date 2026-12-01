@@ -46,7 +46,45 @@ const NOT_A_PAGE = /zoom\.|meet\.google|teams\.|webex|goto|basecamp/i;
 
 /** The first public page linked in an event's description; never a video-call link. */
 function linkIn(text) {
-  return (text.match(/https:\/\/[^ <>"')]+/g) || []).find((u) => !NOT_A_PAGE.test(u)) || "";
+  return (text.match(/https:\/\/[^ <>"')]+/g) || []).find((u) => !NOT_A_PAGE.test(u) && !u.includes("…")) || "";
+}
+
+// Meetings that always belong on the list, so they never depend on a judgment call.
+const TOPIC = /\b(housing|zoning|land use|planning (?:commission|board|committee|and|&)|comprehensive plan|transport\w*|transit|light rail|bicycl\w*|bike|pedestrian|inclusionary|affordab\w*|tenants?|renters?|homeless\w*|growth management)\b/i;
+const PARTY_EVENT = /\b(general|membership|reorg\w*|re-organization)\b.*\b(meeting|reorg\w*)|\breorg\b|\b(forum|town hall|training|canvass\w*|rally|phone ?bank)\b/i;
+const INTERNAL = /\b(executive|e-?board|officers? meeting|staff|deadline|holiday party|pco|training #\d)\b/i;
+
+function mustInclude(event, source) {
+  if (INTERNAL.test(event.title)) return false;
+  if (/Democrats$/.test(source.name)) return PARTY_EVENT.test(event.title);
+  if (event.announced) return TOPIC.test(`${event.title} ${event.details}`);
+  return / Council$|^Sound Transit/.test(source.name) && TOPIC.test(event.title.replace(/^[^:]+: /, ""));
+}
+
+const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const ANNOUNCEMENT = /(?:The\s+)?([A-Z][A-Za-z,&' -]{4,90}?)\s+will\s+(?:hold|host)\s+(?:an?|its)\s+([a-z ]{0,30}?(?:hearing|open house|meeting|forum|workshop|town hall|listening session))\b([^.]{0,220}?)\bon\s+(?:[A-Z][a-z]+day,?\s+)?([A-Z][a-z]{2,8})\.?\s+(\d{1,2}),?\s*(20\d\d)?,?\s*(?:at|from)\s+(\d{1,2})(?::(\d\d))?\s*([ap])\.?m/g;
+
+/** Meetings a page announces in a sentence: "X will hold a public hearing ... on DATE at TIME". */
+function announcements(text, url, today, until) {
+  const found = [];
+  for (const m of text.matchAll(ANNOUNCEMENT)) {
+    const month = MONTH_NAMES.indexOf(m[4].slice(0, 3).toLowerCase()) + 1;
+    if (!month) continue;
+    const day = (year) => `${year}-${String(month).padStart(2, "0")}-${m[5].padStart(2, "0")}`;
+    const thisYear = Number(today.slice(0, 4));
+    const date = m[6] ? day(m[6]) : day(thisYear) >= today ? day(thisYear) : day(thisYear + 1);
+    if (date < today || date > until) continue;
+    found.push({
+      title: `${oneLine(m[1], 120)}: ${oneLine(m[2], 40)}`,
+      date,
+      time: `${Number(m[7])}:${m[8] || "00"} ${m[9].toUpperCase()}M`,
+      location: "",
+      url,
+      details: oneLine(text.slice(Math.max(0, m.index - 1100), m.index + m[0].length + 400), 1800),
+      announced: true,
+    });
+  }
+  return found;
 }
 
 /** Matches one meeting across calendars that word its name differently. */
@@ -190,14 +228,21 @@ async function readSource(source, today, until) {
         const json = JSON.parse(body.text);
         events.push(...(Array.isArray(json) ? await readLegistar(url, json, today, until, cancelled) : readCivicClerk(json, source, today, until)));
       } else {
-        const near = nearUpcomingDates(pageText(body.text, url), today, until);
+        const page = pageText(body.text, url);
+        events.push(...announcements(page, url, today, until));
+        const near = nearUpcomingDates(page, today, until);
         if (near) text += `${text ? "\n\n" : ""}Page (${url}):\n${near}`;
       }
     }
     // A source with several addresses still counts if any of them could be read.
     if (failure && !events.length && !text) throw failure;
     const titled = events.map((e) => ({ ...e, title: withPlace(e.title, source) }));
-    return { ...base, ok: true, events: combine(titled, cancelled), text };
+    const list = combine(titled, cancelled).map(({ announced, ...e }) => ({
+      ...e,
+      ...(announced ? { announced } : {}),
+      ...(mustInclude({ ...e, announced }, source) ? { must: true } : {}),
+    }));
+    return { ...base, ok: true, events: list, text };
   } catch (err) {
     const error = /^HTTP \d+$/.test(err.message) ? err.message : err.name === "TimeoutError" ? "Timed out" : "Couldn't be read";
     return { ...base, ok: false, error, events: [], text: "" };
