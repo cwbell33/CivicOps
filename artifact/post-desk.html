@@ -75,6 +75,22 @@ input:focus-visible~.dot{outline:3px solid var(--blue);outline-offset:5px}
 .note{font-size:14px;color:var(--soft);margin:0}
 .note:empty{display:none}
 details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+#dsec{border-top:1.5px solid var(--edge);padding-top:18px}
+.chk{display:flex;gap:10px;align-items:center;min-height:44px}
+.chk input[type=checkbox]{width:22px;height:22px;flex:none;margin:0}
+.fmt{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:0 18px}
+.fmt legend{font-weight:600;padding:0;margin-bottom:2px}
+#dmsgs{display:grid;gap:12px}
+#dmsgs:empty{display:none}
+.msg-card{display:grid;gap:4px}
+.msg-card textarea{font-size:15px}
+.msg-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;color:var(--soft)}
+.msg-meta .bad{color:var(--red)}
+.msg-meta button{min-height:36px;font-size:13px}
+#dresult{list-style:none;margin:0;padding:0;font-size:14px;display:grid;gap:2px}
+#dresult:empty{display:none}
+.sent{display:inline-block;font-size:13px;font-weight:600;color:var(--green);margin-left:6px}
+#dkeyrow input{font-family:ui-monospace,Consolas,monospace;font-size:14px}
 .saved{border-top:1px solid var(--edge);padding:10px 0;display:grid;gap:4px}
 .saved p{margin:0;font-size:14px;color:var(--soft);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-bottom:18px}
@@ -122,6 +138,30 @@ progress{width:100%;height:10px;accent-color:var(--blue);display:block}
     <div id="preview" hidden></div>
     <ul id="checks"></ul>
     <div class="row"><span id="parts"></span><button id="undo" disabled>Undo</button><button id="save" hidden>Save draft</button><span class="note" id="postnote" role="status"></span></div>
+  </div>
+  <div class="sec" id="dsec">
+    <div class="sechead"><h2>Post to Discord</h2><span class="note" id="dcount"></span></div>
+    <p class="note">Each picked event is posted as its own message, so people can react to the ones they'd go to. Edit any message below before posting.</p>
+    <fieldset class="fmt"><legend>Include</legend>
+      <label class="chk" for="f-loc"><input type="checkbox" id="f-loc" checked><span>Place</span></label>
+      <label class="chk" for="f-why"><input type="checkbox" id="f-why" checked><span>Why it matters</span></label>
+      <label class="chk" for="f-link"><input type="checkbox" id="f-link" checked><span>Link</span></label>
+      <label class="chk" for="f-src"><input type="checkbox" id="f-src"><span>Source</span></label>
+      <label class="chk" for="f-emoji"><input type="checkbox" id="f-emoji" checked><span>Emoji</span></label>
+    </fieldset>
+    <label class="chk" for="dintro"><input type="checkbox" id="dintro" checked><span>Post an opening message first</span></label>
+    <textarea id="dintrotext" rows="2" maxlength="2000" aria-label="Opening message">**Upcoming civic events** 🗓️
+React to the ones you're interested in!</textarea>
+    <label class="chk" for="dagain"><input type="checkbox" id="dagain"><span>Include events already posted</span></label>
+    <div id="dmsgs"></div>
+    <div class="row"><button class="go" id="dpost" disabled>Post to Discord</button><button id="dcancel" hidden>Cancel</button><span class="note" id="dnote" role="status"></span></div>
+    <ul id="dresult"></ul>
+    <details id="dsetup"><summary>Posting key</summary>
+      <p class="note" id="dkeystate"></p>
+      <div class="row" id="dkeyrow" hidden><input type="text" id="dkey" readonly aria-label="Posting key"><button id="dcopykey">Copy key</button></div>
+      <ol class="note" id="dsteps" hidden><li>In Vercel, open the civicops-reader project, then Settings, then Environment Variables.</li><li>Add POST_KEY with this key, and DISCORD_WEBHOOK_URL with your channel's webhook address. Mark both Sensitive.</li><li>Redeploy civicops-reader so it picks them up.</li></ol>
+      <div class="row"><button id="dmakekey">Create posting key</button><button id="dshowkey" hidden>Show key</button></div>
+    </details>
   </div>
   <details id="chat"><summary>Ask Haiku</summary><div class="sec">
     <div id="log" aria-live="polite"></div>
@@ -299,6 +339,7 @@ function drawList(){
     lab.append(cb,el("span","dot"),el("span","t",e.title),m);
     if(e.why)lab.append(el("span","m",e.why));
     if(e.clash)lab.append(el("span","warnline","Also listed at "+e.clash+". Check before posting."));
+    if(posted.has(postId(e)))lab.querySelector(".t").append(el("span","sent","Posted"));
     li.append(lab);
     if(e.url){const a=el("a","src",e.source||"Event page");a.href=e.url;a.target="_blank";a.rel="noopener";li.append(a)}
     ul.append(li);
@@ -309,7 +350,7 @@ function sync(redraw=true){
   keep.set("picked",[...picked]);
   if(redraw)drawList();
   const n=chosen().length;
-  $("write").disabled=!sample||!n||!!busy;$("plain").disabled=!n||!!busy;
+  $("write").disabled=!sample||!n||!!busy;$("plain").disabled=!n||!!busy;drawDiscord();
   drawPost();
 }
 function drawPost(){
@@ -435,6 +476,116 @@ async function refresh(only){
   }finally{refreshing=false;$("prog").hidden=true;$("refresh").disabled=$("again").disabled=!mcp||!sample;sync(false)}
 }
 function pickRange(){const end=addDays(today(),+$("win").value-1);picked=new Set(events.filter(e=>e.date<=end).map(e=>e.id))}
+/* ---- Discord ---- */
+let posted=new Map(),postKey="",keyDoc=null,posting=false,confirmTimer=null,cardsSig="";
+const edits=new Map(Object.entries(keep.get("edits",{})));
+const FMT=["loc","why","link","src","emoji"];
+/* A short stable id for an event, usable as a database document id. */
+function postId(e){let a=0x811c9dc5,b=0x01000193;for(const c of e.id){const k=c.charCodeAt(0);a=Math.imul(a^k,16777619)>>>0;b=Math.imul(b^k,2246822519)>>>0}return a.toString(16).padStart(8,"0")+b.toString(16).padStart(8,"0")}
+function toSend(){return chosen().filter(e=>$("dagain").checked||!posted.has(postId(e)))}
+/* One event's Discord message, from the format choices. */
+function eventMessage(e){
+  const on=k=>$("f-"+k).checked,em=on("emoji");
+  return[
+    "**"+md(e.title)+"**",
+    (em?"📅 ":"")+when(e),
+    on("loc")&&e.location?(em?"📍 ":"")+md(e.location):"",
+    on("why")&&e.why?md(e.why):"",
+    on("link")&&e.url?"<"+e.url+">":"",
+    on("src")&&e.source?"-# "+md(e.source):"",
+  ].filter(Boolean).join("\n");
+}
+const messageFor=e=>edits.get(postId(e))??eventMessage(e);
+function saveEdits(){keep.set("edits",Object.fromEntries([...edits].slice(-200)))}
+function cardCount(meta,text){meta.firstChild.textContent=text.length+" / "+LIMIT;meta.firstChild.className=text.length>LIMIT||!text.trim()?"bad":""}
+function drawCards(){
+  const list=toSend(),sig=list.map(postId).join()+"|"+FMT.map(k=>+$("f-"+k).checked).join("");
+  if(sig===cardsSig)return;cardsSig=sig;
+  const box=$("dmsgs");box.textContent="";
+  for(const e of list){
+    const id=postId(e),card=el("div","msg-card"),ta=el("textarea"),meta=el("div","msg-meta"),reset=el("button","quiet","Reset");
+    ta.rows=Math.min(8,messageFor(e).split("\n").length+1);ta.value=messageFor(e);ta.setAttribute("aria-label","Message for "+e.title);
+    meta.append(el("span"),reset);reset.hidden=!edits.has(id);cardCount(meta,ta.value);
+    ta.oninput=()=>{edits.set(id,ta.value);saveEdits();reset.hidden=false;cardCount(meta,ta.value);drawDiscord()};
+    reset.onclick=()=>{edits.delete(id);saveEdits();ta.value=eventMessage(e);reset.hidden=true;cardCount(meta,ta.value);drawDiscord()};
+    card.append(ta,meta);box.append(card);
+  }
+}
+function drawDiscord(){
+  const list=toSend(),n=list.length,skip=chosen().length-n;
+  $("dcount").textContent=skip?skip+" already posted":"";
+  if(!posting)drawCards();
+  if(!$("dcancel").hidden)return;
+  const broken=list.filter(e=>{const t=messageFor(e);return !t.trim()||t.length>LIMIT}).length;
+  const intro=$("dintro").checked?$("dintrotext").value.trim():"";
+  $("dpost").textContent=n?`Post ${n} event${n===1?"":"s"} to Discord`:"Post to Discord";
+  $("dpost").disabled=!n||posting||!mcp||!postKey||broken>0||intro.length>LIMIT;
+  if(posting)return;
+  if(!postKey)$("dnote").textContent=mcp?"Set up a posting key first, below.":"Open this page in Claude to post.";
+  else if(broken)$("dnote").textContent=broken+" message"+(broken===1?" is":"s are")+" empty or too long.";
+  else if(/posting key first|Open this page|empty or too long/.test($("dnote").textContent))$("dnote").textContent="";
+}
+const POST_ERRORS={not_set_up:"Posting isn't set up in Vercel yet. See Posting key below.",wrong_key:"The posting key here doesn't match the one in Vercel."};
+function toolError(e){try{const j=JSON.parse(e?.result?.content?.[0]?.text||"");return POST_ERRORS[j.error]||j.message||""}catch{return ""}}
+async function postNow(){
+  const list=toSend();if(!list.length||posting)return;
+  posting=true;drawDiscord();$("dresult").textContent="";
+  const intro=$("dintro").checked?$("dintrotext").value.trim():"";
+  let ok=0,stopped="";
+  try{
+    for(let i=0;i<list.length&&!stopped;i+=25){
+      const part=list.slice(i,i+25),lead=i===0&&intro?[intro]:[];
+      $("dnote").textContent=`Posting ${i+1}–${i+part.length} of ${list.length}…`;
+      const r=(await mcp.callTool(SERVER,"post_to_discord",{key:postKey,messages:[...lead,...part.map(messageFor)]},{cache:false})).payload;
+      const res=Array.isArray(r?.results)?r.results:[];
+      if(lead.length&&!res[0]?.ok){stopped="Discord refused the opening message ("+clean(res[0]?.error,60)+").";break}
+      for(const[j,e]of part.entries()){
+        const out=res[j+lead.length];
+        if(!out){stopped=stopped||"Stopped before the rest.";break}
+        if(!out.ok){stopped=e.title+": "+(clean(out.error,80)||"not posted");break}
+        ok++;posted.set(postId(e),{});edits.delete(postId(e));
+        if(db)await db.doc("posted/"+postId(e)).set({title:e.title,date:e.date,messageId:clean(out.id,40),postedAt:new Date().toISOString()}).catch(()=>{});
+      }
+    }
+    saveEdits();
+    $("dnote").textContent=`Posted ${ok} event${ok===1?"":"s"}.`+(stopped?" Stopped: "+stopped.replace(/\.?$/,".")+" The rest weren't posted.":"");
+  }catch(e){
+    const why=toolError(e)||CONNECT[e?.code]||"";
+    $("dnote").textContent=(ok?`Posted ${ok}, then stopped. `:"Nothing was posted. ")+(why||"Try again in a minute.")+(e?.code==="server_unavailable"||e?.code==="upstream_error"?" Check the channel before retrying, in case some went out.":"");
+  }finally{posting=false;cardsSig="";sync()}
+}
+$("dpost").onclick=()=>{
+  if(!$("dcancel").hidden){clearTimeout(confirmTimer);$("dcancel").hidden=true;postNow();return}
+  const n=toSend().length;if(!n)return;
+  const intro=$("dintro").checked&&$("dintrotext").value.trim();
+  $("dpost").textContent=`Yes, post ${n+(intro?1:0)} message${n+(intro?1:0)===1?"":"s"}`;
+  $("dcancel").hidden=false;$("dnote").textContent="This posts to your Discord channel for everyone to see.";
+  confirmTimer=setTimeout(()=>$("dcancel").click(),20000);
+};
+$("dcancel").onclick=()=>{clearTimeout(confirmTimer);$("dcancel").hidden=true;$("dnote").textContent="";drawDiscord()};
+$("dagain").onchange=()=>sync(false);
+for(const k of FMT){const c=$("f-"+k);c.checked=keep.get("fmt-"+k,c.checked);c.onchange=()=>{keep.set("fmt-"+k,c.checked);drawDiscord()}}
+$("dintro").checked=keep.get("dintro",true);$("dintrotext").value=keep.get("dintrotext",$("dintrotext").value);
+$("dintro").onchange=()=>{keep.set("dintro",$("dintro").checked);drawDiscord()};
+$("dintrotext").oninput=()=>{keep.set("dintrotext",$("dintrotext").value);drawDiscord()};
+function drawKey(){
+  $("dkeystate").textContent=postKey?"A posting key is saved for your account on this page. It must match POST_KEY in Vercel.":"No posting key yet. Create one, then add it to Vercel.";
+  $("dmakekey").textContent=postKey?"Replace key":"Create posting key";
+  $("dshowkey").hidden=!postKey||!$("dkeyrow").hidden;
+  $("dmakekey").disabled=!keyDoc;drawDiscord();
+}
+function showKey(){$("dkey").value=postKey;$("dkeyrow").hidden=false;$("dsteps").hidden=false;$("dshowkey").hidden=true}
+$("dshowkey").onclick=showKey;
+$("dcopykey").onclick=()=>copyText(postKey,"Key copied. Paste it into Vercel as POST_KEY.");
+$("dmakekey").onclick=async()=>{
+  if(postKey&&$("dmakekey").textContent!=="Replace key for good?"){$("dmakekey").textContent="Replace key for good?";return}
+  const b=new Uint8Array(32);crypto.getRandomValues(b);
+  const key=btoa(String.fromCharCode(...b)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+  $("dmakekey").disabled=true;
+  try{await keyDoc.set({postKey:key,createdAt:new Date().toISOString()});postKey=key;showKey();$("dnote").textContent="New key saved. Add it to Vercel, then redeploy."}
+  catch{$("dkeystate").textContent="Couldn't save the key. Try again."}
+  drawKey();
+};
 function inline(p,s){
   const re=/\*\*(.+?)\*\*|\[([^\]]+)\]\(<?(https:\/\/[^)>\s]+)>?\)|<?(https:\/\/[^\s<>]+)>?/g;let i=0,m;
   while((m=re.exec(s))){
@@ -562,14 +713,22 @@ use("sample").then(async s=>{
   else{const l=await s.limits().catch(()=>null);canTools=!!l?.tools}
   setBusy(busy);ready();
 });
-use("mcp").then(m=>{mcp=m;ready()});
+use("mcp").then(m=>{mcp=m;ready();drawDiscord()});
 use("db").then(d=>{
   db=d;
   if(!d){$("status").textContent="Saved events can't be reached in this view. You can still refresh, or paste event data below.";return}
   const slow=setTimeout(()=>{$("status").textContent="Events can't be reached right now."},10000);
   d.doc("feed/current").onSnapshot(s=>{if(!s.metadata.fromCache)clearTimeout(slow);if(s.exists||!s.metadata.fromCache)useFeed(s.data())},()=>{clearTimeout(slow);$("status").textContent="Lost the connection to saved events. Reload to try again."});
   d.collection("posts").orderBy("savedAt","desc").limit(30).onSnapshot(s=>drawSaved(s.docs),()=>{});
-  use("user").then(async u=>{$("save").hidden=u?!(await u.canEdit()):false});
+  use("user").then(async u=>{
+    $("save").hidden=u?!(await u.canEdit()):false;
+    const id=u&&await u.id().catch(()=>null);
+    if(!id){$("dkeystate").textContent="Your posting key can't be stored in this view.";return}
+    /* Private to this viewer: nobody else on the page can read it. */
+    keyDoc=d.doc("data/users/"+id+"/settings");
+    keyDoc.onSnapshot(s=>{postKey=String(s.data()?.postKey||"");drawKey()},()=>{});
+  });
+  d.collection("posted").limit(1000).onSnapshot(s=>{posted=new Map(s.docs.map(x=>[x.id,x.data()]));sync()},()=>{});
   $("save").onclick=async()=>{$("save").disabled=true;try{await db.collection("posts").add({text:$("post").value,picked:[...picked],savedAt:new Date().toISOString()});$("postnote").textContent="Draft saved."}catch{$("postnote").textContent="Couldn't save the draft."}drawPost()};
 });
 }

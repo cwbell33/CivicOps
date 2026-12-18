@@ -1,11 +1,13 @@
 import { CHECKED_SOURCES, readSources } from "../lib/read-sources.js";
+import { MAX_MESSAGES_PER_CALL, MAX_MESSAGE_LENGTH, checkAccess, postMessages } from "../lib/discord.js";
 
-// A small, read-only MCP server, added to Claude as a custom connector so the
-// Civic Post Desk artifact can read the calendars live. It is public, but it can
-// only fetch the addresses in lib/sources.js, stores nothing and holds no keys.
+// A small MCP server, added to Claude as a custom connector so the Civic Post Desk
+// artifact can read the calendars live and post events to Discord. It is public:
+// reading can only fetch the addresses in lib/sources.js, and posting needs the
+// POST_KEY set in Vercel. It stores nothing.
 
 const MAX_SOURCES_PER_CALL = 5;
-const MAX_BODY = 20_000;
+const MAX_BODY = 60_000;
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 const TOOLS = [
@@ -27,7 +29,27 @@ const TOOLS = [
     },
     annotations: { title: "Read calendars", readOnlyHint: true, openWorldHint: true },
   },
+  {
+    name: "post_to_discord",
+    description:
+      "Post messages to the CNL Discord channel, in order, each as its own message so people can react to each. Needs the posting key. Stops at the first failure and returns one result per message attempted.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        key: { type: "string" },
+        messages: { type: "array", minItems: 1, maxItems: MAX_MESSAGES_PER_CALL, items: { type: "string", maxLength: MAX_MESSAGE_LENGTH } },
+      },
+      required: ["key", "messages"],
+      additionalProperties: false,
+    },
+    annotations: { title: "Post to Discord", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
 ];
+
+const ACCESS_ERRORS = {
+  not_set_up: "Posting isn't set up: add DISCORD_WEBHOOK_URL and POST_KEY in Vercel, then redeploy.",
+  wrong_key: "That posting key doesn't match the one in Vercel.",
+};
 
 const result = (id, value) => ({ jsonrpc: "2.0", id, result: value });
 const failure = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
@@ -43,6 +65,15 @@ async function callTool(id, params) {
       return failure(id, -32602, `names must list 1 to ${MAX_SOURCES_PER_CALL} sources`);
     }
     return result(id, content(await readSources(names.map(String))));
+  }
+  if (params?.name === "post_to_discord") {
+    const { key, messages } = params.arguments || {};
+    const access = checkAccess(key);
+    if (access !== "ok") return result(id, { ...content({ error: access, message: ACCESS_ERRORS[access] }), isError: true });
+    if (!Array.isArray(messages) || !messages.length || messages.length > MAX_MESSAGES_PER_CALL) {
+      return failure(id, -32602, `messages must list 1 to ${MAX_MESSAGES_PER_CALL} messages`);
+    }
+    return result(id, content(await postMessages(messages)));
   }
   return failure(id, -32602, "Unknown tool");
 }
